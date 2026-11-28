@@ -141,7 +141,7 @@ class MainActivity : Activity() {
         refreshButton = button("Refresh") { refresh() }.also { root.addView(it) }
         root.addView(
             buttonRow(
-                "Choose phone" to { choosePhone() },
+                "Phones" to { choosePhones() },
                 "Clear all" to { confirmClear() },
                 "Change role" to { changeRole() }
             )
@@ -208,32 +208,36 @@ class MainActivity : Activity() {
 
     // ---- e-reader: choose the phone and refresh ----
 
-    private fun choosePhone() {
+    private fun choosePhones() {
         withPermissions {
             val bonded = (getSystemService(BluetoothManager::class.java)?.adapter?.bondedDevices
                 ?: emptySet<BluetoothDevice>()).toList()
             if (bonded.isEmpty()) {
-                toast("No paired devices. Pair the phone in Android's Bluetooth settings first.")
+                toast("No paired devices. Pair your phones in Android's Bluetooth settings first.")
                 return@withPermissions
             }
+            val saved = prefs.peers.map { it.address }.toSet()
+            val checked = BooleanArray(bonded.size) { bonded[it].address in saved }
             val names = bonded.map { "${it.name ?: "Unknown"}  (${it.address})" }.toTypedArray()
             AlertDialog.Builder(this)
-                .setTitle("Choose your phone")
-                .setItems(names) { _, i ->
-                    prefs.peerAddress = bonded[i].address
-                    prefs.peerName = bonded[i].name
+                .setTitle("Tick every phone to pull from")
+                .setMultiChoiceItems(names, checked) { _, i, isChecked -> checked[i] = isChecked }
+                .setPositiveButton("Save") { _, _ ->
+                    prefs.peers = bonded.filterIndexed { i, _ -> checked[i] }
+                        .map { Peer(it.address, it.name ?: it.address) }
                     lastResult = ""
                     render()
                 }
+                .setNegativeButton("Cancel", null)
                 .show()
         }
     }
 
     private fun refresh() {
         if (busy) return
-        val address = prefs.peerAddress
-        if (address == null) {
-            choosePhone()
+        val peers = prefs.peers
+        if (peers.isEmpty()) {
+            choosePhones()
             return
         }
         withPermissions {
@@ -243,22 +247,31 @@ class MainActivity : Activity() {
                 updateStatus()
                 return@withPermissions
             }
-            val device = try {
-                adapter.getRemoteDevice(address)
-            } catch (e: IllegalArgumentException) {
-                lastResult = "Saved phone is invalid - tap Choose phone"
-                updateStatus()
-                return@withPermissions
-            }
             busy = true
-            lastResult = "Connecting to ${prefs.peerName ?: "phone"}..."
+            lastResult = "Starting..."
             updateStatus()
             val appContext = applicationContext
             Thread {
-                val result = Puller.pull(appContext, device)
+                val lines = ArrayList<String>()
+                for ((i, peer) in peers.withIndex()) {
+                    val progress = (lines + "Connecting to ${peer.name} (${i + 1} of ${peers.size})...")
+                        .joinToString("\n")
+                    runOnUiThread {
+                        lastResult = progress
+                        updateStatus()
+                    }
+                    val device = try {
+                        adapter.getRemoteDevice(peer.address)
+                    } catch (e: IllegalArgumentException) {
+                        lines.add("${peer.name}: saved address is invalid - tap Phones and choose again")
+                        continue
+                    }
+                    lines.add("${peer.name}: ${Puller.pull(appContext, device, peer.name)}")
+                }
+                val summary = lines.joinToString("\n")
                 runOnUiThread {
                     busy = false
-                    lastResult = result
+                    lastResult = summary
                     updateStatus()
                     refreshMessages()
                 }
@@ -348,7 +361,11 @@ class MainActivity : Activity() {
                 if (prefs.allowed.isEmpty()) sb.append("\nNo apps chosen yet - pick apps below")
             }
             Prefs.READER -> {
-                sb.append("Phone: ").append(prefs.peerName ?: "not chosen - pair it in Android's Bluetooth settings, then tap Choose phone")
+                val phones = prefs.peers
+                sb.append(
+                    if (phones.isEmpty()) "Phones: none chosen - pair them in Android's Bluetooth settings, then tap Phones"
+                    else "Phones: " + phones.joinToString(", ") { it.name }
+                )
                 if (lastResult.isNotEmpty()) sb.append("\n").append(lastResult)
             }
         }
@@ -379,7 +396,8 @@ class MainActivity : Activity() {
 
     private fun formatMessage(m: Message): String {
         val head = if (m.title.isBlank()) m.app else "${m.app}: ${m.title}"
-        val first = "${formatTime(m.time)}  $head"
+        val tag = if (m.source.isNotBlank() && prefs.peers.size > 1) "[${m.source}] " else ""
+        val first = "${formatTime(m.time)}  $tag$head"
         return if (m.text.isBlank()) first else "$first\n${m.text}"
     }
 

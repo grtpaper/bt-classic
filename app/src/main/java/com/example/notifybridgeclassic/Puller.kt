@@ -19,7 +19,7 @@ import java.io.IOException
 object Puller {
 
     /** Returns a short result text to show the user. */
-    fun pull(context: Context, device: BluetoothDevice): String {
+    fun pull(context: Context, device: BluetoothDevice, name: String): String {
         val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter
             ?: return "Bluetooth is not available"
         if (!adapter.isEnabled) return "Turn Bluetooth on first"
@@ -40,7 +40,7 @@ object Puller {
                 socket = s
                 main.postDelayed(kill, 25_000) // gives up if the phone never answers
                 s.connect()
-                return exchange(context, s)
+                return exchange(context, s, name)
             } catch (e: IOException) {
                 lastError = e.message ?: "connection failed"
             } catch (e: SecurityException) {
@@ -62,7 +62,7 @@ object Puller {
         return "Could not reach the phone ($lastError). Is Notify Bridge started on the phone?"
     }
 
-    private fun exchange(context: Context, s: BluetoothSocket): String {
+    private fun exchange(context: Context, s: BluetoothSocket, name: String): String {
         val input = s.inputStream.bufferedReader(Charsets.UTF_8)
         val out = s.outputStream.bufferedWriter(Charsets.UTF_8)
         out.write("PULL\n")
@@ -74,14 +74,16 @@ object Puller {
             Message.parse(line)?.let { received.add(it) }
         }
         val prefs = Prefs(context)
-        val last = prefs.lastId
+        val address = s.remoteDevice.address
+        val last = prefs.lastId(address)
         val fresh = received.filter { it.id > last }.sortedBy { it.id }
         for (m in fresh) {
-            History.add(context, m)
-            show(context, m)
+            val tagged = m.copy(source = name)
+            History.add(context, tagged)
+            show(context, tagged)
         }
         val newest = received.maxOfOrNull { it.id } ?: 0L
-        if (newest > last) prefs.lastId = newest
+        if (newest > last) prefs.setLastId(address, newest)
         out.write("ACK $newest\n")
         out.flush()
         try {
@@ -105,6 +107,7 @@ object Puller {
             builder.setContentText(m.text)
             builder.setStyle(Notification.BigTextStyle().bigText(m.text))
         }
+        if (m.source.isNotBlank()) builder.setSubText(m.source)
         val id = (m.id % 1_000_000L).toInt() + 1_000
         context.getSystemService(NotificationManager::class.java).notify(id, builder.build())
     }

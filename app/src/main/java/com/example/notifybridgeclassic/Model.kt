@@ -7,18 +7,19 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** One notification. [id] only grows, so the e-reader can tell which ones it already has. */
-data class Message(val id: Long, val app: String, val title: String, val text: String, val time: Long) {
+data class Message(val id: Long, val app: String, val title: String, val text: String, val time: Long, val source: String = "") {
     fun toJson(): JSONObject = JSONObject()
         .put("id", id)
         .put("app", app.take(60))
         .put("title", title.take(120))
         .put("text", text.take(600))
         .put("t", time)
+        .put("src", source.take(60))
 
     companion object {
         fun parse(line: String): Message? = try {
             val o = JSONObject(line)
-            Message(o.optLong("id"), o.optString("app"), o.optString("title"), o.optString("text"), o.optLong("t"))
+            Message(o.optLong("id"), o.optString("app"), o.optString("title"), o.optString("text"), o.optLong("t"), o.optString("src"))
         } catch (e: Exception) {
             null
         }
@@ -79,26 +80,44 @@ class Prefs(context: Context) {
             p.edit().putBoolean("includeText", v).apply()
         }
 
-    /** E-reader: the paired phone to pull from. */
-    var peerAddress: String?
-        get() = p.getString("peerAddress", null)
+    /** E-reader: the paired phones to pull from. */
+    var peers: List<Peer>
+        get() {
+            val raw = p.getString("peers", null)
+            if (raw == null) {
+                // Older version: a single saved phone.
+                val address = p.getString("peerAddress", null) ?: return emptyList()
+                return listOf(Peer(address, p.getString("peerName", null) ?: address))
+            }
+            return try {
+                val arr = JSONArray(raw)
+                (0 until arr.length()).map {
+                    val o = arr.getJSONObject(it)
+                    Peer(o.getString("a"), o.getString("n"))
+                }
+            } catch (e: Exception) {
+                emptyList()
+            }
+        }
         set(v) {
-            p.edit().putString("peerAddress", v).apply()
+            val arr = JSONArray()
+            for (x in v) arr.put(JSONObject().put("a", x.address).put("n", x.name))
+            p.edit().putString("peers", arr.toString()).apply()
         }
 
-    var peerName: String?
-        get() = p.getString("peerName", null)
-        set(v) {
-            p.edit().putString("peerName", v).apply()
-        }
+    /** E-reader: the newest message id already received from the phone with this address. */
+    fun lastId(address: String): Long = when {
+        p.contains("lastId_$address") -> p.getLong("lastId_$address", 0L)
+        address == p.getString("peerAddress", null) -> p.getLong("lastId", 0L)
+        else -> 0L
+    }
 
-    /** E-reader: the newest message id already received. */
-    var lastId: Long
-        get() = p.getLong("lastId", 0L)
-        set(v) {
-            p.edit().putLong("lastId", v).apply()
-        }
+    fun setLastId(address: String, id: Long) {
+        p.edit().putLong("lastId_$address", id).apply()
+    }
 }
+
+data class Peer(val address: String, val name: String)
 
 /** Phone: notifications waiting for the e-reader. Kept on disk until the e-reader confirms them. */
 object Queue {
